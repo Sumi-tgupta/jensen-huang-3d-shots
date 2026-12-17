@@ -1,48 +1,39 @@
-name: Render documentary shots
+name: Build Blender scenes, then render MP4s
 on:
   workflow_dispatch:
     inputs:
       shots:
-        description: 'all or comma-separated: 01,01b,02,03,04,05,06'
+        description: "all or comma-separated: 01,01b,02,03,04,05,06"
         required: true
-        default: all
-      preview:
-        description: 'Preview stills only (1/middle/last)'
-        type: boolean
-        required: true
-        default: true
+        default: "all"
       percent:
-        description: 'Resolution percentage'
+        description: "Render resolution percentage"
         required: true
-        default: '50'
+        default: "100"
       samples:
-        description: 'Eevee samples'
+        description: "Eevee render samples"
         required: true
-        default: '24'
-      upload_png:
-        description: 'Attach zipped PNG sequences to Release'
-        type: boolean
-        required: true
-        default: false
+        default: "64"
 permissions:
   contents: write
 jobs:
-  render:
+  build:
+    name: "Build editable Blender scene ${{ matrix.shot }}"
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shot: [01, 01b, 02, 03, 04, 05, 06]
+        shot: ["01", "01b", "02", "03", "04", "05", "06"]
     steps:
       - uses: actions/checkout@v4
-      - name: Select requested shots
+      - name: Select requested shot
         id: select
         env:
           SHOTS: ${{ inputs.shots }}
           SHOT: ${{ matrix.shot }}
         run: |
-          if [ "$SHOTS" = all ] || [[ ",$SHOTS," == *",$SHOT,"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          if [ "$SHOTS" = "all" ] || [[ ",$SHOTS," == *",$SHOT,"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/cache@v4
         if: steps.select.outputs.run == 'true'
         with:
@@ -53,41 +44,79 @@ jobs:
         run: |
           curl -fL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o blender.tar.xz
           tar -xJf blender.tar.xz
-      - name: Install render dependencies
+      - name: Install headless graphics libraries
         if: steps.select.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg libgl1 libglu1-mesa libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
-      - name: Render selected shot
+        run: sudo apt-get update && sudo apt-get install -y xvfb libgl1 libglu1-mesa libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
+      - name: Create and save the animated Blender project
         if: steps.select.outputs.run == 'true'
         env:
           SHOT: ${{ matrix.shot }}
-          PREVIEW: ${{ inputs.preview }}
+        run: |
+          mkdir -p built
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 blender-4.2.0-linux-x64/blender -b -t 4 -P blender/build_scene.py 2>&1 | tee "build-$SHOT.log"
+          test -s "built/shot$SHOT.blend"
+      - uses: actions/upload-artifact@v4
+        if: steps.select.outputs.run == 'true'
+        with:
+          name: blend-${{ matrix.shot }}
+          path: built/shot${{ matrix.shot }}.blend
+          retention-days: 14
+  render:
+    name: "Render MP4 ${{ matrix.shot }}"
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: ["01", "01b", "02", "03", "04", "05", "06"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select requested shot
+        id: select
+        env:
+          SHOTS: ${{ inputs.shots }}
+          SHOT: ${{ matrix.shot }}
+        run: |
+          if [ "$SHOTS" = "all" ] || [[ ",$SHOTS," == *",$SHOT,"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v4
+        if: steps.select.outputs.run == 'true'
+        with:
+          name: blend-${{ matrix.shot }}
+          path: built
+      - uses: actions/cache@v4
+        if: steps.select.outputs.run == 'true'
+        with:
+          path: blender-4.2.0-linux-x64
+          key: blender-4.2.0-linux-x64
+      - name: Install Blender 4.2 LTS
+        if: steps.select.outputs.run == 'true' && hashFiles('blender-4.2.0-linux-x64/blender') == ''
+        run: |
+          curl -fL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o blender.tar.xz
+          tar -xJf blender.tar.xz
+      - name: Install headless graphics libraries and FFmpeg
+        if: steps.select.outputs.run == 'true'
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg libgl1 libglu1-mesa libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
+      - name: Render saved Blender project to MP4
+        if: steps.select.outputs.run == 'true'
+        env:
+          SHOT: ${{ matrix.shot }}
           PERCENT: ${{ inputs.percent }}
           SAMPLES: ${{ inputs.samples }}
         run: |
-          case "$SHOT" in 01|01b) LAST=420;; 02) LAST=300;; 03) LAST=240;; 04) LAST=360;; 05) LAST=450;; 06) LAST=540;; esac
-          if [ "$PREVIEW" = true ]; then PERCENT=50; SAMPLES=24; FRAMES="1,$((LAST/2)),$LAST"; else FRAMES=""; fi
-          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 blender-4.2.0-linux-x64/blender -b -t 4 -P blender/render_shot.py -- --shot "$SHOT" --percent "$PERCENT" --samples "$SAMPLES" --frames "$FRAMES" 2>&1 | tee "render-$SHOT.log"
-          mkdir -p "upload/$SHOT"
-          cp render/*/frame_*.png "upload/$SHOT/" 2>/dev/null || true
-          if [ "$PREVIEW" = false ]; then
-            ffmpeg -y -framerate 30 -pattern_type glob -i "render/*/frame_*.png" -c:v libx264 -crf 14 -pix_fmt yuv420p "shot$SHOT.mp4"
-            ffprobe -v error -show_entries format=duration -of default=nw=1 "shot$SHOT.mp4"
-            ffmpeg -v error -i "shot$SHOT.mp4" -f null -
-          fi
+          test -s "built/shot$SHOT.blend"
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 blender-4.2.0-linux-x64/blender -b -t 4 -P blender/render_scene.py -- --blend "built/shot$SHOT.blend" --shot "$SHOT" --percent "$PERCENT" --samples "$SAMPLES" 2>&1 | tee "render-$SHOT.log"
+          test -s "shot$SHOT.mp4"
+          ffprobe -v error -show_entries format=duration -of default=nw=1 "shot$SHOT.mp4"
+          ffmpeg -v error -i "shot$SHOT.mp4" -f null -
       - uses: actions/upload-artifact@v4
-        if: steps.select.outputs.run == 'true' && inputs.preview == false
+        if: steps.select.outputs.run == 'true'
         with:
           name: shot-${{ matrix.shot }}-mp4
           path: shot${{ matrix.shot }}.mp4
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        if: steps.select.outputs.run == 'true' && inputs.preview == true
-        with:
-          name: shot-${{ matrix.shot }}-previews
-          path: upload/
-          retention-days: 2
+          retention-days: 14
   release:
-    if: inputs.preview == false
+    if: inputs.shots != ''
     needs: render
     runs-on: ubuntu-latest
     steps:
@@ -96,9 +125,12 @@ jobs:
           pattern: shot-*-mp4
           path: dist
           merge-multiple: true
-      - name: Publish dated release
+      - name: Publish MP4s as a dated GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="renders-$(date -u +%Y%m%d-%H%M)"
-          gh release create "$TAG" dist/*.mp4 --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Rendered MP4s. H.264, yuv420p, 30 fps. See workflow run for engine and logs."
+          shopt -s nullglob
+          files=(dist/*.mp4)
+          test "${#files[@]}" -gt 0
+          TAG="documentary-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "MP4s rendered from saved editable Blender scenes. H.264, 30 fps. Playback validated with ffmpeg."
