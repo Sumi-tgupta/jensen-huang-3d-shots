@@ -1,0 +1,104 @@
+name: Render documentary shots
+on:
+  workflow_dispatch:
+    inputs:
+      shots:
+        description: 'all or comma-separated: 01,01b,02,03,04,05,06'
+        required: true
+        default: all
+      preview:
+        description: 'Preview stills only (1/middle/last)'
+        type: boolean
+        required: true
+        default: true
+      percent:
+        description: 'Resolution percentage'
+        required: true
+        default: '50'
+      samples:
+        description: 'Eevee samples'
+        required: true
+        default: '24'
+      upload_png:
+        description: 'Attach zipped PNG sequences to Release'
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        shot: [01, 01b, 02, 03, 04, 05, 06]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select requested shots
+        id: select
+        env:
+          SHOTS: ${{ inputs.shots }}
+          SHOT: ${{ matrix.shot }}
+        run: |
+          if [ "$SHOTS" = all ] || [[ ",$SHOTS," == *",$SHOT,"* ]]; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/cache@v4
+        if: steps.select.outputs.run == 'true'
+        with:
+          path: blender-4.2.0-linux-x64
+          key: blender-4.2.0-linux-x64
+      - name: Install Blender 4.2 LTS
+        if: steps.select.outputs.run == 'true' && hashFiles('blender-4.2.0-linux-x64/blender') == ''
+        run: |
+          curl -fL https://download.blender.org/release/Blender4.2/blender-4.2.0-linux-x64.tar.xz -o blender.tar.xz
+          tar -xJf blender.tar.xz
+      - name: Install render dependencies
+        if: steps.select.outputs.run == 'true'
+        run: sudo apt-get update && sudo apt-get install -y xvfb ffmpeg libgl1 libglu1-mesa libxi6 libxrender1 libxfixes3 libxkbcommon0 libsm6
+      - name: Render selected shot
+        if: steps.select.outputs.run == 'true'
+        env:
+          SHOT: ${{ matrix.shot }}
+          PREVIEW: ${{ inputs.preview }}
+          PERCENT: ${{ inputs.percent }}
+          SAMPLES: ${{ inputs.samples }}
+        run: |
+          case "$SHOT" in 01|01b) LAST=420;; 02) LAST=300;; 03) LAST=240;; 04) LAST=360;; 05) LAST=450;; 06) LAST=540;; esac
+          if [ "$PREVIEW" = true ]; then PERCENT=50; SAMPLES=24; FRAMES="1,$((LAST/2)),$LAST"; else FRAMES=""; fi
+          xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 blender-4.2.0-linux-x64/blender -b -t 4 -P blender/render_shot.py -- --shot "$SHOT" --percent "$PERCENT" --samples "$SAMPLES" --frames "$FRAMES" 2>&1 | tee "render-$SHOT.log"
+          mkdir -p "upload/$SHOT"
+          cp render/*/frame_*.png "upload/$SHOT/" 2>/dev/null || true
+          if [ "$PREVIEW" = false ]; then
+            ffmpeg -y -framerate 30 -pattern_type glob -i "render/*/frame_*.png" -c:v libx264 -crf 14 -pix_fmt yuv420p "shot$SHOT.mp4"
+            ffprobe -v error -show_entries format=duration -of default=nw=1 "shot$SHOT.mp4"
+            ffmpeg -v error -i "shot$SHOT.mp4" -f null -
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.select.outputs.run == 'true' && inputs.preview == false
+        with:
+          name: shot-${{ matrix.shot }}-mp4
+          path: shot${{ matrix.shot }}.mp4
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: steps.select.outputs.run == 'true' && inputs.preview == true
+        with:
+          name: shot-${{ matrix.shot }}-previews
+          path: upload/
+          retention-days: 2
+  release:
+    if: inputs.preview == false
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shot-*-mp4
+          path: dist
+          merge-multiple: true
+      - name: Publish dated release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="renders-$(date -u +%Y%m%d-%H%M)"
+          gh release create "$TAG" dist/*.mp4 --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Rendered MP4s. H.264, yuv420p, 30 fps. See workflow run for engine and logs."
