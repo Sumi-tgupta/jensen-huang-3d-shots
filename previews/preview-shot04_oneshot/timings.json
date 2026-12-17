@@ -1,0 +1,20 @@
+{
+ "shot": "shot04_oneshot",
+ "engine": "BLENDER_EEVEE_NEXT",
+ "percent": 50,
+ "samples": 24,
+ "frames": {
+  "1": 16.62,
+  "180": 15.32,
+  "360": 12.51
+ },
+ "bench": {
+  "frame": 180,
+  "seconds": 74.41,
+  "percent": 100,
+  "samples": 64,
+  "engine": "BLENDER_EEVEE_NEXT"
+ },
+ "total_frames": 360,
+ "wall_seconds": 118.9
+}

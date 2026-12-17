@@ -1,0 +1,20 @@
+{
+ "shot": "shot01b_workshift_exit",
+ "engine": "BLENDER_EEVEE_NEXT",
+ "percent": 50,
+ "samples": 24,
+ "frames": {
+  "1": 25.77,
+  "210": 18.25,
+  "420": 18.48
+ },
+ "bench": {
+  "frame": 210,
+  "seconds": 112.57,
+  "percent": 100,
+  "samples": 64,
+  "engine": "BLENDER_EEVEE_NEXT"
+ },
+ "total_frames": 420,
+ "wall_seconds": 175.1
+}

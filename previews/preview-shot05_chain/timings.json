@@ -1,0 +1,20 @@
+{
+ "shot": "shot05_chain",
+ "engine": "BLENDER_EEVEE_NEXT",
+ "percent": 50,
+ "samples": 24,
+ "frames": {
+  "1": 18.07,
+  "225": 13.1,
+  "450": 12.99
+ },
+ "bench": {
+  "frame": 225,
+  "seconds": 85.52,
+  "percent": 100,
+  "samples": 64,
+  "engine": "BLENDER_EEVEE_NEXT"
+ },
+ "total_frames": 450,
+ "wall_seconds": 129.7
+}

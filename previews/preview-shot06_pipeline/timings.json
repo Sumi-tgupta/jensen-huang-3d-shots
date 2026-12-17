@@ -1,0 +1,20 @@
+{
+ "shot": "shot06_pipeline",
+ "engine": "BLENDER_EEVEE_NEXT",
+ "percent": 50,
+ "samples": 24,
+ "frames": {
+  "1": 22.36,
+  "270": 17.32,
+  "540": 16.87
+ },
+ "bench": {
+  "frame": 270,
+  "seconds": 109.46,
+  "percent": 100,
+  "samples": 64,
+  "engine": "BLENDER_EEVEE_NEXT"
+ },
+ "total_frames": 540,
+ "wall_seconds": 166.1
+}

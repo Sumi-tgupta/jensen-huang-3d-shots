@@ -1,0 +1,20 @@
+{
+ "shot": "shot03_board",
+ "engine": "BLENDER_EEVEE_NEXT",
+ "percent": 50,
+ "samples": 24,
+ "frames": {
+  "1": 28.81,
+  "120": 19.83,
+  "240": 19.64
+ },
+ "bench": {
+  "frame": 120,
+  "seconds": 132.23,
+  "percent": 100,
+  "samples": 64,
+  "engine": "BLENDER_EEVEE_NEXT"
+ },
+ "total_frames": 240,
+ "wall_seconds": 200.5
+}
