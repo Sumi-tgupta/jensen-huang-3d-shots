@@ -117,7 +117,7 @@ jobs:
           retention-days: 14
   release:
     if: inputs.shots != ''
-    needs: render
+    needs: [build, render]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -125,12 +125,17 @@ jobs:
           pattern: shot-*-mp4
           path: dist
           merge-multiple: true
-      - name: Publish MP4s as a dated GitHub release
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blend-*
+          path: dist/blend
+          merge-multiple: true
+      - name: Publish MP4s and editable Blender projects
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
-          files=(dist/*.mp4)
+          files=(dist/*.mp4 dist/blend/*.blend)
           test "${#files[@]}" -gt 0
           TAG="documentary-$(date -u +%Y%m%d-%H%M)"
-          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "MP4s rendered from saved editable Blender scenes. H.264, 30 fps. Playback validated with ffmpeg."
+          gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "MP4s rendered from saved editable Blender scenes. H.264, 30 fps. MP4 playback validated with ffmpeg. Includes editable .blend projects."
