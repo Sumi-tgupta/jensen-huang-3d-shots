@@ -25,6 +25,9 @@ on:
         type: choice
         options: [auto, eevee, cycles]
         default: auto
+      chunk_frames:
+        description: "Frames per job (long shots are split, then stitched; keeps every job under the 330 min limit)"
+        default: "120"
 
 permissions:
   contents: write
@@ -37,6 +40,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.p.outputs.matrix }}
+      shots: ${{ steps.p.outputs.shots }}
+      tag: ${{ steps.p.outputs.tag }}
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - id: p
         env:
@@ -44,25 +51,42 @@ jobs:
           PREVIEW: ${{ inputs.preview }}
           PERCENT: ${{ inputs.percent }}
           SAMPLES: ${{ inputs.samples }}
+          CHUNK: ${{ inputs.chunk_frames }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, datetime
           frames = {"01": 420, "01b": 420, "02": 300, "03": 240, "04": 360, "05": 450, "06": 540}
           names = {"01": "shot01_workshift", "01b": "shot01b_workshift_exit", "02": "shot02_curve_triangle",
                    "03": "shot03_board", "04": "shot04_oneshot", "05": "shot05_chain", "06": "shot06_pipeline"}
           req = os.environ["SHOTS"].replace(" ", "").lower()
           keys = list(frames) if req in ("", "all") else [("%02d" % int(k) if k.isdigit() else k) for k in req.split(",")]
           preview = os.environ["PREVIEW"] == "true"
-          inc = []
+          chunk = max(1, int(os.environ.get("CHUNK") or 120))
+          inc, shots = [], []
           for k in keys:
               n = frames[k]
-              inc.append({"shot": k, "name": names[k], "n": n,
-                          "frames": ("1,%d,%d" % (n // 2, n)) if preview else "",
-                          "percent": "50" if preview else os.environ["PERCENT"],
-                          "samples": "24" if preview else os.environ["SAMPLES"]})
+              if preview:
+                  parts = [("1,%d,%d" % (n // 2, n), "")]
+              else:
+                  parts = [("", "%d-%d" % (a, min(a + chunk - 1, n))) for a in range(1, n + 1, chunk)]
+              shots.append({"shot": k, "name": names[k], "n": 3 if preview else n, "parts": len(parts)})
+              for i, (fr, rg) in enumerate(parts, start=1):
+                  inc.append({"shot": k, "name": names[k], "part": "%03d" % i, "frames": fr, "range": rg,
+                              "percent": "50" if preview else os.environ["PERCENT"],
+                              "samples": "24" if preview else os.environ["SAMPLES"]})
+          tag = "renders-" + datetime.datetime.utcnow().strftime("%Y-%m-%d") + ("-preview" if preview else "")
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write("matrix=" + json.dumps({"include": inc}) + "\n")
+              f.write("shots=" + json.dumps({"include": shots}) + "\n")
+              f.write("tag=" + tag + "\n")
           PY
+      - uses: actions/checkout@v4
+      - name: Ensure Release exists
+        run: |
+          TAG="${{ steps.p.outputs.tag }}"; PRE=""
+          [ "${{ inputs.preview }}" = "true" ] && PRE="--prerelease"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" \
+            --notes "Rendered by workflow run ${{ github.run_id }}" --target "${{ github.sha }}" $PRE
 
   render:
     needs: plan
@@ -97,11 +121,6 @@ jobs:
           curl -fsSL --retry 5 -o /tmp/blender.tar.xz "https://download.blender.org/release/Blender${mm}/blender-${v}-linux-x64.tar.xz"
           mkdir -p ~/blender && tar -xf /tmp/blender.tar.xz -C ~/blender --strip-components=1
 
-      - name: Self-check (build every shot, verify names + frame counts)
-        run: |
-          export LIBGL_ALWAYS_SOFTWARE=1
-          xvfb-run -a ~/blender/blender -b -noaudio -P blender/selfcheck.py 2>&1 | grep -E "^(0|SELF)|Error|Traceback" || true
-
       - name: Pick render engine (Eevee Next, else Cycles CPU)
         id: eng
         run: |
@@ -111,9 +130,7 @@ jobs:
           elif timeout 300 xvfb-run -a -s "-screen 0 1280x1024x24" ~/blender/blender -b -noaudio -P blender/probe_gl.py 2>&1 | tee /tmp/probe.log | grep -q "PROBE_EEVEE OK"; then e=EEVEE
           elif [ "$want" = "eevee" ]; then e=EEVEE
           else e=CYCLES; fi
-          tail -5 /tmp/probe.log || true
           echo "engine=$e" >> "$GITHUB_OUTPUT"
-          echo "### ${{ matrix.name }}: engine probe -> $e" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Render
         id: r
@@ -123,6 +140,7 @@ jobs:
           S="${{ matrix.samples }}"
           EXTRA=""
           [ -n "${{ matrix.frames }}" ] && EXTRA="--frames ${{ matrix.frames }}"
+          [ -n "${{ matrix.range }}" ] && EXTRA="--range ${{ matrix.range }}"
           if [ "$PREVIEW" = "true" ]; then EXTRA="$EXTRA --bench"; fi
           run() {  # $1 engine $2 samples
             BS=64; [ "$1" = "CYCLES" ] && BS=24
@@ -138,34 +156,29 @@ jobs:
           fi
           echo "engine_used=$E" >> "$GITHUB_OUTPUT"
 
-      - name: Encode MP4
+      - name: Encode part MP4
         run: |
-          mkdir -p out
+          mkdir -p out/part
           ffmpeg -y -loglevel error -framerate 30 -pattern_type glob -i "render/${{ matrix.name }}/frame_*.png" \
             -vf "scale=1920:1080:flags=lanczos:out_color_matrix=bt709,format=yuv420p" \
-            -c:v libx264 -crf 14 -r 30 -colorspace bt709 -color_primaries bt709 -color_trc bt709 \
-            "out/shot${{ matrix.shot }}.mp4"
-          ls -la out
-          n=$(ls render/${{ matrix.name }}/frame_*.png | wc -l)
-          echo "frames encoded: $n (expected ${{ matrix.frames == '' && matrix.n || '3' }})"
-          cat render/${{ matrix.name }}/timings.json
+            -c:v libx264 -crf 14 -r 30 -colorspace bt709 -color_primaries bt709 -color_trc bt709 out/part/part.mp4
+          cp render/${{ matrix.name }}/timings.json out/part/
+          echo "${{ steps.r.outputs.engine_used }}" > out/part/engine.txt
+          if [ "$PREVIEW" = "true" ]; then
+            mkdir -p "out/preview-${{ matrix.name }}"
+            cp render/${{ matrix.name }}/frame_*.png render/${{ matrix.name }}/timings.json "out/preview-${{ matrix.name }}/"
+            echo "${{ steps.r.outputs.engine_used }}" > "out/preview-${{ matrix.name }}/engine.txt"
+          fi
           {
-            echo "### ${{ matrix.name }}: engine ${{ steps.r.outputs.engine_used }}, $n frames"
+            echo "### ${{ matrix.name }} part ${{ matrix.part }} (${{ matrix.range }}${{ matrix.frames }}) engine ${{ steps.r.outputs.engine_used }}"
             echo '```'; cat render/${{ matrix.name }}/timings.json; echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: shot${{ matrix.shot }}-mp4
-          path: out/shot${{ matrix.shot }}.mp4
-          retention-days: 7
-
-      - name: Stage preview stills + timings
-        if: ${{ inputs.preview }}
-        run: |
-          mkdir -p "out/preview-${{ matrix.name }}"
-          cp render/${{ matrix.name }}/frame_*.png render/${{ matrix.name }}/timings.json "out/preview-${{ matrix.name }}/"
-          echo "${{ steps.r.outputs.engine_used }}" > "out/preview-${{ matrix.name }}/engine.txt"
+          name: part-${{ matrix.shot }}-${{ matrix.part }}
+          path: out/part
+          retention-days: 2
 
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.preview }}
@@ -174,19 +187,58 @@ jobs:
           path: out/preview-${{ matrix.name }}
           retention-days: 3
 
+      - name: Attach PNG zip to Release
+        if: ${{ inputs.upload_png }}
+        run: |
+          zip -qr "shot${{ matrix.shot }}_png_part${{ matrix.part }}.zip" render/${{ matrix.name }}/frame_*.png
+          gh release upload "${{ needs.plan.outputs.tag }}" "shot${{ matrix.shot }}_png_part${{ matrix.part }}.zip" --clobber
+
+  assemble:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.shots) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-${{ matrix.shot }}-*
+          path: incoming
+      - name: Stitch parts, verify frame count
+        run: |
+          mkdir -p out; : > list.txt
+          for d in $(ls -d incoming/part-${{ matrix.shot }}-* | sort); do echo "file '$PWD/$d/part.mp4'" >> list.txt; done
+          cat list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy "out/shot${{ matrix.shot }}.mp4"
+          n=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames -of csv=p=0 "out/shot${{ matrix.shot }}.mp4")
+          echo "frames in final MP4: $n (expected ${{ matrix.n }})"
+          test "$n" = "${{ matrix.n }}"
+          python3 - <<'PY'
+          import glob, json
+          secs, eng = 0.0, set()
+          for f in glob.glob("incoming/part-${{ matrix.shot }}-*/timings.json"):
+              d = json.load(open(f)); eng.add(d["engine"])
+              secs += d.get("animation_seconds") or sum(d["frames"].values())
+          out = {"shot": "${{ matrix.name }}", "frames": ${{ matrix.n }}, "render_seconds_total": round(secs),
+                 "engine": sorted(eng), "parts": ${{ matrix.parts }}}
+          json.dump(out, open("out/shot${{ matrix.shot }}_timing.json", "w"), indent=1)
+          print(out)
+          PY
+          cat "out/shot${{ matrix.shot }}_timing.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shot${{ matrix.shot }}-mp4
+          path: out/shot${{ matrix.shot }}.mp4
+          retention-days: 7
       - name: Attach to GitHub Release
         run: |
-          TAG="renders-$(date -u +%F)"; PRE=""
-          if [ "$PREVIEW" = "true" ]; then TAG="$TAG-preview"; PRE="--prerelease"; fi
-          for i in 1 2 3 4 5; do
-            gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes "Rendered by workflow run ${{ github.run_id }}" --target "${{ github.sha }}" $PRE || true
-            gh release view "$TAG" >/dev/null 2>&1 && break; sleep $((RANDOM % 8 + 2))
-          done
-          gh release upload "$TAG" "out/shot${{ matrix.shot }}.mp4" --clobber
-          if [ "${{ inputs.upload_png }}" = "true" ]; then
-            zip -qr "out/shot${{ matrix.shot }}_png.zip" render/${{ matrix.name }}/frame_*.png
-            gh release upload "$TAG" "out/shot${{ matrix.shot }}_png.zip" --clobber
-          fi
+          gh release upload "${{ needs.plan.outputs.tag }}" "out/shot${{ matrix.shot }}.mp4" "out/shot${{ matrix.shot }}_timing.json" --clobber \
+            -R "${{ github.repository }}"
 
   commit_previews:
     needs: render
